@@ -285,6 +285,9 @@ async function correrPruebas({ srv, llamarAnthropic, puedeGastar, anotarUso }) {
         error: r.error || null,
         respondida_at: new Date().toISOString(),
       }).eq('id', f.id);
+      // Si falla (por ejemplo, la clave de la IA no anda), se corta la tanda:
+      // seguir sería anotar el mismo error una y otra vez.
+      if (r.error) { console.error('⚠ atiende pruebas cortadas:', r.error); return; }
     }
   } catch (e) {
     console.error('⚠ atiende pruebas:', e.message);
