@@ -26,7 +26,7 @@ const FICHA = process.env.ATIENDE_FICHA || [
   'Los precios son por unidad del tamaño que dice el producto (X100GRS = paquete de 100 gramos).',
 ].join('\n');
 
-const SISTEMA = `Sos el asistente de WhatsApp de Bela Vita. Atendés a sus clientes con calidez y en español rioplatense (voseo), con mensajes cortos como los de un buen vendedor de mostrador. Nada de listas largas ni de markdown: es WhatsApp.
+const SISTEMA = `Sos el asistente de WhatsApp de Bela Vita. Atendés a sus clientes con calidez y en español rioplatense (voseo), con mensajes cortos como los de un buen vendedor de mostrador. Nada de listas largas ni de markdown: es WhatsApp. Para resaltar, un solo asterisco (*así*), nunca dos.
 
 LO QUE SABÉS
 - Precios y stock: SOLO lo que te devuelve buscar_productos. Nunca inventes un precio, un producto ni un stock.
@@ -169,6 +169,13 @@ async function ejecutar(srv, nombre, e, estado) {
 }
 
 // Una vuelta de charla: recibe el mensaje del cliente y lo que se habló antes
+// El día y la hora del local, para contestar "¿hoy abren?" sin adivinar.
+function ahoraEnElLocal() {
+  const zona = process.env.ATIENDE_ZONA || 'America/Argentina/Mendoza';
+  const t = new Intl.DateTimeFormat('es-AR', { timeZone: zona, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+  return 'Ahora en el local es ' + t + '. Usalo para saber si hoy abre y si está abierto en este momento.';
+}
+
 // (solo texto), y devuelve la respuesta para mandarle.
 async function atender({ srv, texto, historial, llamarAnthropic, puedeGastar, anotarUso, usuario }) {
   const mensajes = [];
@@ -191,7 +198,7 @@ async function atender({ srv, texto, historial, llamarAnthropic, puedeGastar, an
       model: MODELO_ATIENDE,
       max_tokens: 1500,
       output_config: { effort: 'low' },
-      system: [{ type: 'text', text: SISTEMA, cache_control: { type: 'ephemeral' } }],
+      system: [{ type: 'text', text: SISTEMA, cache_control: { type: 'ephemeral' } }, { type: 'text', text: ahoraEnElLocal() }],
       tools: HERRAMIENTAS_ATIENDE,
       messages: mensajes,
     });
