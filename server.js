@@ -30,12 +30,24 @@
 //
 //      Todas las herramientas de esta versión son de LECTURA. Todavía no hay
 //      ninguna que escriba: primero que consulte bien, después que toque.
+//
+// ── QUÉ SE AGREGÓ (17/12/2026) ──
+//
+//  4 · CYRON ATIENDE (atiende.js): la ruta /atiende contesta como el empleado
+//      de WhatsApp de la dietética, con Haiku 5.5, la misma clave, el mismo
+//      tope y el mismo registro (para: 'atiende'). Entra con sesión de Cyron
+//      o con la clave ATIENDE_CLAVE (para el servidor de WhatsApp, cuando
+//      exista). Prototipo: sin WhatsApp ni Mercado Pago conectados todavía.
+//      Se prueba cargando mensajes en ops.atiende_prueba: los contesta solo.
 // ═══════════════════════════════════════════════════════════════════════════
 
 const http = require('http');
 const { createClient } = require('@supabase/supabase-js');
 // Creativo: trae de Meta los datos de los anuncios una vez por día.
 const mkt = require('./mkt-sync');
+// Cyron Atiende: el empleado de WhatsApp con IA (prototipo, 17/12/2026).
+const atiende = require('./atiende');
+const crypto = require('crypto');
 
 const PORT              = process.env.PORT || 3000;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;   // la key NUEVA (no la filtrada)
@@ -54,6 +66,9 @@ const MAX_TOKENS_TOPE   = parseInt(process.env.MAX_TOKENS_TOPE || '2000', 10);
 // Cuántas vueltas de herramientas como máximo en una consulta. Cada vuelta es
 // una llamada paga: sin este número, una pregunta rara puede volverse cara.
 const MAX_VUELTAS       = parseInt(process.env.MAX_VUELTAS || '5', 10);
+// Cyron Atiende lo llama otro servidor (el de WhatsApp), que no tiene sesión
+// de Supabase: entra con esta clave en el encabezado x-atiende-clave.
+const ATIENDE_CLAVE     = process.env.ATIENDE_CLAVE || '';
 
 if (!ANTHROPIC_API_KEY) { console.error('✗ Falta ANTHROPIC_API_KEY. Cortando.'); process.exit(1); }
 if (!SUPABASE_URL || !SUPABASE_ANON_KEY) { console.error('✗ Falta SUPABASE_URL o SUPABASE_ANON_KEY. Cortando.'); process.exit(1); }
@@ -69,7 +84,7 @@ const srv = SUPABASE_SERVICE_KEY
 function ponerCORS(res) {
   res.setHeader('Access-Control-Allow-Origin', ALLOWED_ORIGIN);
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-atiende-clave');
 }
 
 function leerBody(req) {
@@ -913,7 +928,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   const rutaOk = req.method === 'POST' &&
-    (req.url === '/anthropic' || req.url === '/asistente' || req.url === '/accion' || req.url === '/mkt/sync');
+    (req.url === '/anthropic' || req.url === '/asistente' || req.url === '/accion' || req.url === '/mkt/sync' ||
+     req.url === '/atiende');
   if (!rutaOk) {
     res.writeHead(404); return res.end(JSON.stringify({ error: 'ruta no encontrada' }));
   }
@@ -922,10 +938,22 @@ const server = http.createServer(async (req, res) => {
     // ── 1) Validar que sea un usuario logueado de Belavita ──
     const auth = req.headers['authorization'] || '';
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
-    if (!token) { res.writeHead(401); return res.end(JSON.stringify({ error: 'falta token de sesión' })); }
+    if (!token && !(req.url === '/atiende' && req.headers['x-atiende-clave'])) {
+      res.writeHead(401); return res.end(JSON.stringify({ error: 'falta token de sesión' }));
+    }
 
-    const { data: { user }, error: eUser } = await sb.auth.getUser(token);
-    if (eUser || !user) { res.writeHead(401); return res.end(JSON.stringify({ error: 'sesión inválida o vencida' })); }
+    // Cyron Atiende también acepta la clave de servidor a servidor.
+    const claveAtiende = String(req.headers['x-atiende-clave'] || '');
+    const entraConClave = req.url === '/atiende' && ATIENDE_CLAVE.length >= 32 &&
+      claveAtiende.length === ATIENDE_CLAVE.length &&
+      crypto.timingSafeEqual(Buffer.from(claveAtiende), Buffer.from(ATIENDE_CLAVE));
+
+    let user = null;
+    if (!entraConClave) {
+      const { data, error: eUser } = await sb.auth.getUser(token);
+      if (eUser || !data?.user) { res.writeHead(401); return res.end(JSON.stringify({ error: 'sesión inválida o vencida' })); }
+      user = data.user;
+    }
 
     // ── CREATIVO: "sincronizar ahora", desde el panel ──
     // No usa la IA, así que no pasa por el tope de gasto.
@@ -955,6 +983,23 @@ const server = http.createServer(async (req, res) => {
         mensaje: `El asistente llegó al tope de gasto de hoy (US$${permiso.tope}). Mañana vuelve solo.`,
         gasto: permiso,
       }));
+    }
+
+    // ── 4·0) Cyron Atiende: una vuelta de charla con un cliente ──
+    if (req.url === '/atiende') {
+      if (!srv) { res.writeHead(503); return res.end(JSON.stringify({ error: 'falta SUPABASE_SERVICE_KEY' })); }
+      const texto = String(body.texto || '').trim();
+      if (!texto) { res.writeHead(400); return res.end(JSON.stringify({ error: 'falta el texto' })); }
+      const r = await atiende.atender({
+        srv, texto, historial: body.historial, llamarAnthropic, puedeGastar, anotarUso,
+        usuario: user ? user.id : null,
+      });
+      if (r.corte) {
+        res.writeHead(429);
+        return res.end(JSON.stringify({ error: 'tope_diario', gasto: r.corte }));
+      }
+      if (r.error) { res.writeHead(502); return res.end(JSON.stringify({ error: r.error })); }
+      return res.end(JSON.stringify({ ...r, modelo: atiende.MODELO_ATIENDE }));
     }
 
     // ── 4a) Entender lo que alguien dictó ──
@@ -1072,6 +1117,8 @@ server.listen(PORT, () => {
   revisionDeArranque();
   // Creativo: la sincronización diaria con Meta (si está el token).
   mkt.programar(srv);
+  // Cyron Atiende: contesta los mensajes de prueba de ops.atiende_prueba.
+  atiende.programarPruebas({ srv, llamarAnthropic, puedeGastar, anotarUso });
 });
 
 module.exports = { server, HERRAMIENTAS, ejecutarHerramienta, conversarConHerramientas, entenderAccion };
