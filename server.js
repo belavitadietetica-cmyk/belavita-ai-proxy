@@ -1051,12 +1051,17 @@ const server = http.createServer(async (req, res) => {
     // Tope de seguridad a max_tokens
     if (!body.max_tokens || body.max_tokens > MAX_TOKENS_TOPE) body.max_tokens = MAX_TOKENS_TOPE;
 
+    // (19/12) «para» dice en qué se gastó (el analista de compras tiene su
+    // tope del mes). Es nuestro: no se le manda a Anthropic, que lo rechaza.
+    const para = typeof body.para === 'string' && /^[a-z_]{1,30}$/.test(body.para) ? body.para : null;
+    delete body.para;
+
     const r = await llamarAnthropic(body);
 
     // Se anota acá, no en la pantalla: la foto de un remito también cuesta.
     await anotarUso({
       modelo: body.model, respuesta: r.json,
-      para: body.para || (Array.isArray(body.messages?.[0]?.content) ? 'imagen' : 'asistente'),
+      para: para || (Array.isArray(body.messages?.[0]?.content) ? 'imagen' : 'asistente'),
       pregunta: typeof body.messages?.[0]?.content === 'string' ? body.messages[0].content : null,
       usuario: user.id, ok: r.status === 200,
       error: r.status === 200 ? null : `HTTP ${r.status}`,
